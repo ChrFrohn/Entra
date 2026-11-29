@@ -42,15 +42,7 @@ $TokenParams = @{
 	ContentType = 'application/x-www-form-urlencoded'
 }
 
-try
-{
-	$AccessTokenResponse = Invoke-RestMethod @TokenParams -ErrorAction Stop
-}
-catch
-{
-	Write-Host ("ERROR: Failed to get access token: {0}" -f $_.Exception.Message) -ForegroundColor Red
-	Exit 1
-}
+$AccessTokenResponse = Invoke-RestMethod @TokenParams -ErrorAction Stop
 
 # Send payload to the provisioning endpoint
 $BulkUploadParams = @{
