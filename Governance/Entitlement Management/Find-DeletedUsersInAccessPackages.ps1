@@ -1,54 +1,50 @@
 # Find deleted users that still have an access package assigned
 
-Connect-MgGraph -Scopes "User.Read.All", "EntitlementManagement.ReadWrite.All" -NoWelcome
+Connect-MgGraph -Scopes "Directory.Read.All", "EntitlementManagement.ReadWrite.All" -NoWelcome
 
-# Get all access packages
-$AccessPackages = Get-MgEntitlementManagementAccessPackage -All
+# Get all assignments that are not expired (delivered, delivering, partiallyDelivered, deliveryFailed etc.)
+Write-Host "Getting access package assignments..." -ForegroundColor Yellow
+$Assignments = Get-MgEntitlementManagementAssignment -All -ExpandProperty "target", "accessPackage" | Where-Object { $_.State -ne "expired" }
+
+$TargetIds = @($Assignments | ForEach-Object { $_.Target.ObjectId } | Where-Object { $_ } | Select-Object -Unique)
+
+# Check which assigned users still exist
+Write-Host ("Checking {0} assigned users in Entra ID..." -f $TargetIds.Count) -ForegroundColor Yellow
+$ExistingIds = @{}
+For ($Index = 0; $Index -lt $TargetIds.Count; $Index += 1000)
+{
+	$Batch = $TargetIds[$Index..([Math]::Min($Index + 999, $TargetIds.Count - 1))]
+	$Body = @{ ids = @($Batch) } | ConvertTo-Json
+
+	$Response = Invoke-MgGraphRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/directoryObjects/getByIds" -Body $Body -ContentType "application/json"
+	Foreach ($Object in $Response.value)
+	{
+		$ExistingIds[$Object.id] = $true
+	}
+}
 
 $AllDeletedUsers = @()
 
-Write-Host "Checking access packages for deleted users..." -ForegroundColor Yellow
-
-Foreach ($AccessPackage in $AccessPackages)
+Foreach ($Assignment in $Assignments)
 {
-	$Assignments = Get-MgEntitlementManagementAssignment -AccessPackageId $AccessPackage.Id -ExpandProperty target -All | Where-Object { $_.State -eq "Delivered" }
+	$ObjectId = $Assignment.Target.ObjectId
 
-	Foreach ($Assignment in $Assignments)
+	if ([string]::IsNullOrEmpty($ObjectId) -or $ExistingIds.ContainsKey($ObjectId))
 	{
-		$ObjectId = $Assignment.Target.ObjectId
-		$DisplayName = $Assignment.Target.DisplayName
-		$IsDeleted = $false
-
-		# Skip service principals and assignments without an object ID
-		if ([string]::IsNullOrEmpty($ObjectId) -or $Assignment.Target.SubjectType -eq "servicePrincipal")
-		{
-			continue
-		}
-
-		# Check if User still exists
-		try
-		{
-			$null = Get-MgUser -UserId $ObjectId -ErrorAction Stop
-		}
-		catch
-		{
-			$IsDeleted = $true
-		}
-
-		if ($IsDeleted)
-		{
-			$AllDeletedUsers += [PSCustomObject]@{
-				AccessPackage     = $AccessPackage.DisplayName
-				AccessPackageId   = $AccessPackage.Id
-				UserDisplayName   = $DisplayName
-				UserPrincipalName = $Assignment.Target.PrincipalName
-				UserObjectId      = $ObjectId
-				AssignmentId      = $Assignment.Id
-			}
-
-			Write-Host ("Found deleted user: {0} in {1}" -f $DisplayName, $AccessPackage.DisplayName) -ForegroundColor Red
-		}
+		continue
 	}
+
+	$AllDeletedUsers += [PSCustomObject]@{
+		AccessPackage     = $Assignment.AccessPackage.DisplayName
+		AccessPackageId   = $Assignment.AccessPackage.Id
+		UserDisplayName   = $Assignment.Target.DisplayName
+		UserPrincipalName = $Assignment.Target.PrincipalName
+		UserObjectId      = $ObjectId
+		AssignmentState   = $Assignment.State
+		AssignmentId      = $Assignment.Id
+	}
+
+	Write-Host ("Found deleted user: {0} in {1} ({2})" -f $Assignment.Target.DisplayName, $Assignment.AccessPackage.DisplayName, $Assignment.State) -ForegroundColor Red
 }
 
 if ($AllDeletedUsers.Count -gt 0)
@@ -61,7 +57,7 @@ if ($AllDeletedUsers.Count -gt 0)
 		Write-Host (" • {0}: {1} deleted users" -f $_.Name, $_.Count) -ForegroundColor White
 	}
 
-	# Ask for confirmation before proceeding
+	# Ask for confirmation before deleting assignments
 	Write-Host "`n" -NoNewline
 	$Confirmation = Read-Host "Do you want to remove the access package assignments for these deleted users? (yes/no)"
 
